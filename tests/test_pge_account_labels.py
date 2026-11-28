@@ -97,6 +97,32 @@ class AccountLabelTests(unittest.TestCase):
         label = accounts.describe_billing_account({"consumerNumber": "123", "id": 999})
         self.assertIn("konto 123", label)
 
+    def test_single_ppe_uses_explicit_point_fields_and_deduplicates(self):
+        self.assertEqual(accounts.single_ppe_for_entity_names({
+            "ppms": [
+                {"number": " 456 "},
+                {"ppmNumber": "789"},
+                {"number": "456"},
+            ],
+            "ppeNumber": "789",
+        }), None)
+        self.assertEqual(accounts.single_ppe_for_entity_names({
+            "ppms": [{"number": " 456 "}, {"ppmNumber": "456"}],
+            "ppeNumber": "456",
+        }), "456")
+
+    def test_single_ppe_preserves_ambiguity_and_ignores_missing_numbers(self):
+        self.assertIsNone(accounts.single_ppe_for_entity_names({
+            "ppms": [{"address": "Bez PPE"}, None, {"number": "123"}, {"number": "456"}],
+        }))
+        self.assertIsNone(accounts.single_ppe_for_entity_names({
+            "ppms": [{"number": "123"}], "ppeNumber": "456",
+        }))
+        self.assertIsNone(accounts.single_ppe_for_entity_names({"ppms": [{"address": "Bez PPE"}]}))
+
+    def test_account_level_ppe_number_is_supported(self):
+        self.assertEqual(accounts.single_ppe_for_entity_names({"ppeNumber": "987"}), "987")
+
 
 if __name__ == "__main__":
     unittest.main()

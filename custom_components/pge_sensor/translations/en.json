@@ -1,0 +1,21 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to PGE",
+        "description": "PPE is added to new entity IDs only when PGE identifies exactly one supply point for the selected account. If the number is missing or multiple points are reported, the existing naming convention is used. Registered entity IDs are never changed.",
+        "data": {
+          "username": "Username",
+          "password": "Password",
+          "ppe_entity_names": "Add the PPE number to new entity IDs"
+        }
+      },
+      "select_point": {
+        "title": "Select billing account",
+        "data": {
+          "point": "Billing account"
+        }
+      }
+    }
+  }
+}

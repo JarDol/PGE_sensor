@@ -20,7 +20,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import slugify
 
 from .entity_ids import account_number_for_entry, default_entity_id
-from .const import CONF_ACCOUNT_ID, DOMAIN
+from .const import CONF_ACCOUNT_ID, CONF_PPE, CONF_PPE_ENTITY_NAMES, DOMAIN
 from .settlement import bank_total, bank_zones
 from .coordinator import PgeEbokCoordinator
 
@@ -90,11 +90,16 @@ async def async_setup_entry(
         item.disabled_by is None for item in hass.config_entries.async_entries(DOMAIN)
     ) > 1
     account_number = account_number_for_entry(entry.data, entry.title)
+    registered_unique_ids = {
+        item.unique_id for item in er.async_entries_for_config_entry(registry, entry.entry_id)
+    }
+    ppe = entry.data.get(CONF_PPE) if entry.data.get(CONF_PPE_ENTITY_NAMES) else None
     for entity in entities:
-        key = entity.unique_id.removeprefix(f"{slug}_")
-        entity.entity_id = default_entity_id(
-            account_number, key, multiple_accounts=multiple_accounts
-        )
+        if entity.unique_id not in registered_unique_ids:
+            key = entity.unique_id.removeprefix(f"{slug}_")
+            entity.entity_id = default_entity_id(
+                account_number, key, multiple_accounts=multiple_accounts, ppe=ppe
+            )
 
     async_add_entities(entities)
 

@@ -1,0 +1,21 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Połącz z PGE",
+        "description": "Numer PPE zostanie dodany tylko do identyfikatorów nowych encji, gdy PGE poda dokładnie jeden punkt poboru dla wybranego konta. Przy braku numeru lub wielu punktach pozostanie obecna konwencja nazw. Zarejestrowane identyfikatory encji nie są zmieniane.",
+        "data": {
+          "username": "Login",
+          "password": "Hasło",
+          "ppe_entity_names": "Dodaj numer PPE do identyfikatorów nowych encji"
+        }
+      },
+      "select_point": {
+        "title": "Wybierz konto rozliczeniowe",
+        "data": {
+          "point": "Konto rozliczeniowe"
+        }
+      }
+    }
+  }
+}

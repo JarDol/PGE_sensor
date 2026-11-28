@@ -10,13 +10,23 @@ from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResult
 
+from .accounts import single_ppe_for_entity_names
 from .api import PgeScraper, PgeScraperError, describe_billing_account
-from .const import CONF_ACCOUNT_ID, DOMAIN
+from .const import CONF_ACCOUNT_ID, CONF_PPE, CONF_PPE_ENTITY_NAMES, DOMAIN
 
 ALL_POINTS_KEY = "__all__"
 
 
-async def _async_fetch_accounts(hass: HomeAssistant, data: dict[str, str]) -> list[dict]:
+def _ppe_name_data(account: dict[str, Any], enabled: bool) -> dict[str, Any]:
+    """Persist the choice and only use a PPE when PGE identifies exactly one."""
+    data: dict[str, Any] = {CONF_PPE_ENTITY_NAMES: enabled}
+    ppe = single_ppe_for_entity_names(account)
+    if enabled and ppe:
+        data[CONF_PPE] = ppe
+    return data
+
+
+async def _async_fetch_accounts(hass: HomeAssistant, data: dict[str, Any]) -> list[dict]:
     def _fetch() -> list[dict]:
         scraper = PgeScraper(data[CONF_USERNAME], data[CONF_PASSWORD])
         return scraper.get_billing_accounts()
@@ -34,11 +44,13 @@ class PgeEbokConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._password: str | None = None
         self._accounts: list[dict] = []
         self._available: list[dict] = []
+        self._use_ppe_entity_names = False
 
-    async def async_step_user(self, user_input: dict[str, str] | None = None) -> FlowResult:
+    async def async_step_user(self, user_input: dict[str, Any] | None = None) -> FlowResult:
         errors: dict[str, str] = {}
         if user_input is not None:
             username = user_input[CONF_USERNAME]
+            self._use_ppe_entity_names = user_input.get(CONF_PPE_ENTITY_NAMES, False)
             try:
                 accounts = await _async_fetch_accounts(self.hass, user_input)
             except PgeScraperError as exc:
@@ -74,6 +86,7 @@ class PgeEbokConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             {
                 vol.Required(CONF_USERNAME): str,
                 vol.Required(CONF_PASSWORD): str,
+                vol.Optional(CONF_PPE_ENTITY_NAMES, default=False): bool,
             }
         )
 
@@ -99,6 +112,7 @@ class PgeEbokConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                                 CONF_ACCOUNT_ID: acc["id"],
                                 "label": describe_billing_account(acc),
                                 "account_number": acc.get("accountNumber"),
+                                **_ppe_name_data(acc, self._use_ppe_entity_names),
                             },
                         )
                     )
@@ -128,6 +142,11 @@ class PgeEbokConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 CONF_PASSWORD: import_data[CONF_PASSWORD],
                 CONF_ACCOUNT_ID: account_id,
                 "account_number": import_data.get("account_number"),
+                **{
+                    key: import_data[key]
+                    for key in (CONF_PPE, CONF_PPE_ENTITY_NAMES)
+                    if key in import_data
+                },
             },
         )
 
@@ -142,6 +161,7 @@ class PgeEbokConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             data[CONF_ACCOUNT_ID] = account_id
             if account.get("accountNumber"):
                 data["account_number"] = str(account["accountNumber"])
+        data.update(_ppe_name_data(account, self._use_ppe_entity_names))
 
         title = describe_billing_account(account) if account else self._username
         return self.async_create_entry(title=title, data=data)

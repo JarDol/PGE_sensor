@@ -30,6 +30,11 @@ class Registry:
     def async_update_entity(self, entity_id, **kwargs):
         entry=next(x for x in self.entries if x.entity_id==entity_id)
         for k,v in kwargs.items():setattr(entry,k,v)
+    def async_get_entity_id(self, domain, platform, unique_id):
+        entry=next((x for x in self.entries if x.unique_id==unique_id),None)
+        return entry.entity_id if entry else None
+    def async_remove(self, entity_id):
+        self.entries=[x for x in self.entries if x.entity_id!=entity_id]
 
 def module(name, **members):
     m=types.ModuleType(name)
@@ -109,10 +114,10 @@ class SensorTests(unittest.TestCase):
         self.assertFalse(sensor(sensors.PgeSettlementValueSensor,data(settlement_amount=None)).available)
         self.assertTrue(sensor(sensors.PgeSettlementValueSensor,data(settlement_amount=0)).available)
 
-    def setup(self, prosument, registry=()):
+    def setup(self, prosument, registry=(), entry_data=None):
         registry=Registry(registry)
         hass=types.SimpleNamespace(config_entries=types.SimpleNamespace(async_entries=lambda domain:[types.SimpleNamespace(disabled_by=None)]),registry=registry,data={'pge_sensor':{'test':types.SimpleNamespace(data=data(prosument=prosument),last_update_success=True)}})
-        entry=types.SimpleNamespace(entry_id='test',data={'username':'test','account_id':1},title='Test')
+        entry=types.SimpleNamespace(entry_id='test',data=entry_data or {'username':'test','account_id':1},title='Test',options={})
         added=[];asyncio.run(sensors.async_setup_entry(hass,entry,added.extend))
         return added,registry
 
@@ -140,5 +145,38 @@ class SensorTests(unittest.TestCase):
         record=types.SimpleNamespace(entity_id='sensor.bank',unique_id='test_1_energy_storage',disabled_by=Disabler.INTEGRATION)
         self.setup(True,[record])
         self.assertIsNone(record.disabled_by)
+
+    def test_ppe_choice_changes_only_suggestions_for_new_entities(self):
+        added,_=self.setup(True,entry_data={
+            'username':'test','account_id':1,'account_number':'123',
+            'ppe':'590123','ppe_entity_names':True,
+        })
+        balance=next(entity for entity in added if entity.unique_id.endswith('_balance'))
+        self.assertEqual(balance.unique_id,'test_1_balance')
+        self.assertEqual(balance.entity_id,'sensor.pge_590123_saldo')
+
+    def test_existing_manual_entity_id_is_not_overwritten(self):
+        record=types.SimpleNamespace(
+            entity_id='sensor.my_custom_balance',
+            unique_id='test_1_balance',
+            disabled_by=None,
+        )
+        added,registry=self.setup(True,[record],{
+            'username':'test','account_id':1,'account_number':'123',
+            'ppe':'590123','ppe_entity_names':True,
+        })
+        balance=next(entity for entity in added if entity.unique_id.endswith('_balance'))
+        self.assertEqual(record.entity_id,'sensor.my_custom_balance')
+        self.assertEqual(record.unique_id,'test_1_balance')
+        self.assertFalse(hasattr(balance,'entity_id'))
+        self.assertEqual(len(registry.entries),1)
+
+    def test_missing_ppe_keeps_existing_entity_naming(self):
+        added,_=self.setup(True,entry_data={
+            'username':'test','account_id':1,'account_number':'123',
+            'ppe_entity_names':True,
+        })
+        balance=next(entity for entity in added if entity.unique_id.endswith('_balance'))
+        self.assertEqual(balance.entity_id,'sensor.pge_saldo')
 
 if __name__=='__main__':unittest.main()
