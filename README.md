@@ -5,8 +5,8 @@ Integracja Home Assistant oraz skrypt CLI do pobierania informacji o rozliczenia
 ## Funkcje
 
 - **Integracja Home Assistant** - automatyczne tworzenie sensorów dla stanu konta, terminów płatności oraz parametrów zużycia energii.
-- **Wielu punktów poboru** - obsługa wielu PPE na jednym koncie (każdy punkt tworzy osobne urządzenie w HA).
-- **Szczegółowe dane** - m.in. energia pobrana, wprowadzona, zbilansowana, magazyn energii, okres rozliczeniowy.
+- **Wiele kont rozliczeniowych** - wybór jednego lub wszystkich dostępnych kont; każde tworzy osobne urządzenie w HA.
+- **Szczegółowe dane** - m.in. energia pobrana, wprowadzona, wartość rozliczenia, magazyn energii i okres rozliczeniowy.
 - **Skrypt CLI** - opcjonalny skrypt `pge_scraper.py` dla szybkiej kontroli salda z poziomu konsoli.
 
 ## Wymagania
@@ -16,23 +16,32 @@ Integracja Home Assistant oraz skrypt CLI do pobierania informacji o rozliczenia
 
 ## Sensory
 
-Integracja tworzy następujące sensory dla każdego skonfigurowanego Punktu Poboru (PPE). Nazwy encji mają postać `sensor.pge_<numer PPE>_<sensor>`, np. `sensor.pge_590243000000000001_saldo` — patrz [Identyfikatory encji](#identyfikatory-encji). Poniższa tabela pokazuje nazwy z wersji sprzed tej zmiany:
+Integracja tworzy następujące sensory dla każdego skonfigurowanego konta rozliczeniowego.
+Domyślne identyfikatory mają postać `sensor.pge_<PPE>_<sufiks>`, jeśli PPE jest znany; inne przypadki opisano w sekcji [Identyfikatory encji](#identyfikatory-encji).
 
-| Sensor | Opis | Wartość |
-|--------|------|---------|
-| `sensor.pge_balance` | **PGE Saldo** - kwota pozostała do zapłaty. W atrybutach m.in. data i status płatności, numer faktury. | PLN |
-| `sensor.pge_payment_due_date` | **PGE Termin płatności** - data, do której należy opłacić rachunek. | data |
-| `sensor.pge_invoice_amount` | **PGE Kwota faktury** - całkowita kwota z najnowszej faktury. | PLN |
-| `sensor.pge_biezaca_platnosc` | **PGE Bieżąca płatność** - kwota do zapłaty wyłącznie za najnowszą fakturę. | PLN |
-| `sensor.pge_consumed_energy` | **PGE Energia pobrana** - energia pobrana z sieci (w kWh). | kWh |
-| `sensor.pge_feed_in_energy` | **PGE Energia wprowadzona** - nadwyżka wyprodukowanej energii wprowadzona do sieci. | kWh |
-| `sensor.pge_settled_energy` | **PGE Zużycie po rozliczeniu** - faktyczna ilość energii po zbilansowaniu. | kWh |
-| `sensor.pge_magazyn_energii` | **PGE Magazyn energii** - pozostała do rozliczenia energia (historia w atrybutach). | kWh |
-| `sensor.pge_okres_rozliczeniowy` | **PGE Okres rozliczeniowy** - przedział dat dla najnowszej faktury. | tekst |
-| `sensor.pge_<PPE>_magazyn_biezacy` | **PGE Magazyn energii — bieżący z licznika** - stan banku energii na dziś, wyliczony z Twoich liczników (tylko gdy podasz liczniki, patrz niżej). | kWh |
-| `sensor.pge_<PPE>_zuzycie_do_zaplaty_biezace` | **PGE Zużycie do zapłaty — bieżący okres** - pobór niepokryty magazynem od początku bieżącego okresu; zeruje się po pojawieniu się nowej faktury (tylko z licznikami). | kWh |
-| `sensor.pge_<PPE>_zuzycie_do_zaplaty_poprzedni_okres` | **PGE Zużycie do zapłaty — poprzedni okres** - to samo wyliczenie dla okresu z ostatniej faktury, do porównania z fakturą (tylko z licznikami). | kWh |
+| Sufiks ID | Nazwa | Opis | Wartość |
+|-----------|-------|------|---------|
+| `saldo` | PGE Saldo | Kwota pozostała do zapłaty. W atrybutach m.in. data i status płatności, numer faktury. | PLN |
+| `termin_platnosci` | PGE Termin płatności | Data, do której należy opłacić rachunek. | data |
+| `kwota_faktury` | PGE Kwota ostatniego dokumentu płatności | Kwota najnowszego dokumentu płatności (faktury lub prognozy). | PLN |
+| `biezaca_platnosc` | PGE Bieżąca płatność | Kwota do zapłaty wyłącznie za najnowszy dokument. | PLN |
+| `actual_invoice_amount` | PGE Kwota rzeczywistej faktury rozliczeniowej | Kwota najnowszej faktury rzeczywistej (nie prognozy). | PLN |
+| `energia_pobrana` | PGE Pobór w ostatnim rzeczywistym rozliczeniu | Energia pobrana z sieci w okresie ostatniej faktury rzeczywistej. | kWh |
+| `energia_wprowadzona` | PGE Oddanie w ostatnim rzeczywistym rozliczeniu | Energia wprowadzona do sieci (prosumenci). | kWh |
+| `forecast_energy` | PGE Prognozowany pobór — dokument płatności | Pobór przyjęty w fakturze prognozowanej. | kWh |
+| `settlement_value_pln` | PGE Wartość rozliczenia energii (PLN) | Wartość energii z rzeczywistego rozliczenia (nie końcowa kwota faktury). | PLN |
+| `magazyn_energii` | PGE Bank po opuście — ostatnie rozliczenie | Energia do odebrania z banku (suma S1/S2 po opuście), historia w atrybutach. | kWh |
+| `energy_storage_1` / `energy_storage_2` | PGE Bank S1 / S2 po opuście | Saldo banku w strefie S1 / S2 po zastosowaniu współczynnika PGE. | kWh |
+| `bank_date` | PGE Data potwierdzonego salda banku | Data, na którą obowiązuje saldo banku (koniec okresu faktury). | data |
+| `okres_rozliczeniowy` | PGE Okres rozliczeniowy | Przedział dat ostatniej faktury rzeczywistej. | tekst |
+| `magazyn_biezacy` | PGE Magazyn energii — bieżący z licznika | Bank wyliczony na podstawie lokalnych liczników. | kWh |
+| `zuzycie_do_zaplaty_biezace` | PGE Zużycie do zapłaty — bieżący okres | Pobór niepokryty bankiem w bieżącym okresie, wyliczony z liczników. | kWh |
+| `zuzycie_do_zaplaty_poprzedni_okres` | PGE Zużycie do zapłaty — poprzedni okres | Pobór niepokryty bankiem w poprzednim okresie, wyliczony z liczników. | kWh |
 
+Sensory energii i banku z faktur opisują ostatni rozliczony okres, a nie bieżący stan licznika. Nie należy ich używać jako źródła w panelu Energia. Trzy sensory z liczników wymagają wskazania obu lokalnych liczników (patrz niżej).
+Szczegóły: [docs/settlement-sensors.md](docs/settlement-sensors.md).
+
+Sensor „Zużycie po rozliczeniu” został wycofany w wersji 1.6.0 (pokazywał wartość w PLN jako kWh) i jest automatycznie wyłączany. Jego historia jest zachowana.
 Koordynator aktualizuje dane co 8 godzin, a w przypadku błędu (np. przerwa techniczna eBOK) ponawia próby co 30 minut.
 
 ## Instalacja
@@ -63,7 +72,7 @@ Lub ręcznie:
 1. Przejdź do: **Konfiguracja** > **Urządzenia i Usługi** > **Dodaj integrację**.
 2. Wyszukaj **PGE Sensor**.
 3. Podaj swoje dane logowania do serwisu eBOK.
-4. Jeśli konto posiada wiele punktów poboru, instalator zapyta, czy chcesz dodać wszystkie naraz, czy tylko wybrany. Aby w przyszłości dodać kolejny, uruchom konfigurację ponownie z tymi samymi danymi.
+4. Jeśli dostępnych jest wiele kont rozliczeniowych, instalator wyświetli je z dostępnymi adresami punktów poboru, numerami PPE i kont oraz oznaczeniami (domyślne, prosument, ARCHIWALNE). Można dodać wszystkie naraz lub wybrane konto. Aby dodać kolejne, uruchom konfigurację ponownie z tymi samymi danymi.
 5. Opcjonalnie wskaż liczniki energii pobranej i oddanej (patrz niżej). Można je dodać lub zmienić później przyciskiem **Konfiguruj** przy integracji.
 
 ### Bieżący magazyn energii z licznika
@@ -94,9 +103,9 @@ Odczyty z początku każdego miesiąca pobierane są ze statystyk co godzinę, a
 
 ### Identyfikatory encji
 
-Encje są nazywane według numeru punktu poboru (PPE), a nie numeru konta: `sensor.pge_<PPE>_saldo`, `sensor.pge_<PPE>_magazyn_energii` itd. Numer PPE oznacza fizyczny punkt i nie zmienia się, gdy PGE zmienia numer konta rozliczeniowego. Jeśli konto obejmuje kilka punktów poboru, w nazwie zostaje numer konta.
+Domyślny identyfikator encji zawiera numer punktu poboru (PPE), np. `sensor.pge_<PPE>_saldo` lub `sensor.pge_<PPE>_magazyn_energii`. Numer PPE oznacza fizyczny punkt i nie zmienia się, gdy PGE zmienia numer konta rozliczeniowego. Jeśli nie można ustalić jednego PPE, używany jest numer konta; jeśli również on jest niedostępny, identyfikator nie zawiera numeru.
 
-Przy pierwszym uruchomieniu wersji z tą zmianą istniejące encje są jednorazowo przemianowane na nowy wzorzec. Home Assistant przenosi przy tym historię i statystyki, ale karty i automatyzacje używające starych nazw trzeba poprawić. Późniejsze ręczne zmiany nazw nie są nadpisywane.
+Przy pierwszym uruchomieniu wersji z tą zmianą integracja próbuje jednorazowo przemianować istniejące encje na nowy wzorzec, gdy PPE jest znany. Jeśli docelowy identyfikator jest już zajęty, dana encja nie jest przemianowana. Home Assistant przenosi historię i statystyki przemianowanych encji, ale karty i automatyzacje używające starych nazw trzeba poprawić. Późniejsze ręczne zmiany nazw nie są nadpisywane.
 
 ### Zmiana konta rozliczeniowego przez PGE
 
@@ -106,7 +115,6 @@ Gdy PGE zarchiwizuje skonfigurowane konto, a ten sam punkt poboru pojawi się na
 - Nowe konto może jeszcze nie mieć faktury rozliczeniowej; do tego czasu sensory rozliczenia i banku mogą być niedostępne.
 - Jeśli nowe konto zostało już dodane jako osobna integracja, usuń ją przed zatwierdzeniem naprawy.
 - Zgłoszenie nie pojawi się, jeśli ten sam punkt jest na kilku aktywnych kontach (nie da się wtedy jednoznacznie wskazać następcy).
-
 ## Rozwiązywanie problemów
 
 - Jeśli logowanie kończy się błędem, sprawdź czy portal eBOK nie wymaga autoryzacji SMS/e-mail (zaloguj się ręcznie w przeglądarce i zaakceptuj żądanie).
