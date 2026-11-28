@@ -1,7 +1,7 @@
 """Interpret document snapshots without mixing payments, forecasts and energy."""
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from math import isfinite
 from typing import Any
 
@@ -19,6 +19,29 @@ def latest_actual(documents: list[dict[str, Any]]) -> dict[str, Any] | None:
         max(str(ppm.get("billingPeriodTo") or "") for ppm in doc["ppmConsumptions"]),
         document_key(doc),
     ), default=None)
+
+
+def previous_actual(documents: list[dict[str, Any]], latest: dict[str, Any]) -> dict[str, Any] | None:
+    """Find a contiguous previous settlement for the same identifiable PPE."""
+    points = latest.get("ppmConsumptions") or []
+    if len(points) != 1:
+        return None
+    point = points[0]
+    period, _ = billing_period(point)
+    identity = point.get("ppmNumber")
+    if not period or not identity:
+        return None
+    start = date.fromisoformat(period.split(" / ")[0])
+    candidates = []
+    for doc in documents:
+        prior_points = doc.get("ppmConsumptions") or []
+        if doc.get("documentType") != "INVOICE" or len(prior_points) != 1:
+            continue
+        prior = prior_points[0]
+        _, end = billing_period(prior)
+        if prior.get("ppmNumber") == identity and end and date.fromisoformat(end) + timedelta(days=1) == start:
+            candidates.append(doc)
+    return max(candidates, key=document_key, default=None)
 
 
 def latest_invoice(documents: list[dict[str, Any]]) -> dict[str, Any] | None:

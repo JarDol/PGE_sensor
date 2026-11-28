@@ -62,6 +62,26 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(data.settlement_date, "2026-06-30")
         self.assertIn('/synthetic-doc/datawarehouse/synthetic-point', session.get.call_args.args[0])
 
+    def test_previous_bank_requires_contiguous_same_ppe(self):
+        previous = document(creation="2026-01-01")
+        previous["documentId"] = "previous-doc"
+        point = previous["ppmConsumptions"][0]
+        point.update(billingPeriodFrom="2025-07-01", billingPeriodTo="2025-12-31")
+        result, session = self.run_parser([document(), previous])
+        self.assertEqual(result.previous_billing_period, "2025-07-01 / 2025-12-31")
+        self.assertIsNotNone(result.previous_energy_storage)
+        self.assertIn("/previous-doc/datawarehouse/", session.get.call_args.args[0])
+        for update in ({"ppmNumber": "OTHER"}, {"ppmNumber": None},
+                       {"billingPeriodTo": "2025-12-30"}):
+            with self.subTest(update=update):
+                old = dict(point)
+                point.update(update)
+                result, session = self.run_parser([document(), previous])
+                self.assertIsNone(result.previous_energy_storage)
+                self.assertEqual(session.get.call_count, 1)
+                point.clear()
+                point.update(old)
+
     def test_ordinary_customer_keeps_finances_without_energy(self):
         data, session = self.run_parser([document(ppm=False, prosument=False)])
         self.assertEqual(data.actual_invoice_amount, 50)

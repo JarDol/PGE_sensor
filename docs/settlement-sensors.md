@@ -35,7 +35,13 @@ W danych PGE `leftEnergyAmountSum` jest saldem surowym. Dostępna energia wynosi
 
 Zero jest poprawnym saldem. Brak salda, brak współczynnika, nieprawidłowe liczby lub niekompletna strefa oznaczają brak pewnego wyniku, a nie zero. Suma banku nie jest publikowana, jeśli brakuje składnika którejś ze stref udostępnionych przez PGE.
 
-To saldo **na datę faktury**, nie wirtualny akumulator aktualizowany na podstawie domowych pomiarów. Integracja nie wylicza bieżącego banku, dat wygaśnięcia każdej partii, taryf ani rzeczywistego kosztu po opuście.
+To saldo jest stanem **na datę faktury**, niezależnym od opcjonalnej projekcji licznikowej.
+
+## Zużycie do zapłaty z liczników
+
+Po wskazaniu liczników poboru i oddania, wspólna projekcja zasila bieżący magazyn oraz sensory `meter_deficit` i `meter_deficit_previous` (kWh). Pierwszy pokazuje niedobór od końca ostatniego rozliczenia, drugi odtwarza ostatni rozliczony okres od salda wcześniejszej faktury. Oddanie po opuście zmniejsza niedobór; saldo magazynu nie spada poniżej zera. Wartości są szacunkami, nie kosztem faktury, a grupowanie miesięczne nie odtwarza kolejności godzinowej.
+
+Obliczenia obsługują wyłącznie taryfę jednostrefową i wymagają kompletnych statystyk licznika, poprawnych partii oraz, dla poprzedniego okresu, sąsiadującej wcześniejszej faktury tego samego PPE. Brak danych lub druga strefa powoduje niedostępność. Zakładamy, że endpoint `datawarehouse` starszej faktury zwraca historyczne saldo dla tej faktury; nie potwierdzono tego rzeczywistymi danymi PGE. Porównaj atrybuty `magazyn_wyliczony_na_koniec` i `magazyn_z_faktury` oraz pobór i oddanie z fakturą.
 
 ## Zwykły odbiorca i brak danych
 
