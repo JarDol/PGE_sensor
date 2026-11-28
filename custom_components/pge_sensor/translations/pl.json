@@ -1,0 +1,22 @@
+{
+  "issues": {
+    "account_replaced": {
+      "title": "PGE zastąpiło konto rozliczeniowe dla PPE {ppe}",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Przełączyć na nowe konto?",
+            "description": "Konto **{old_account}** ({title}) zostało zarchiwizowane, a PPE {ppe} jest teraz na koncie **{new_account}**. Istniejące encje, ich identyfikatory i historia pozostaną bez zmian.\n\nNajpierw sprawdź fakturę końcową starego konta: po przełączeniu jego saldo nie będzie śledzone. Sensory rozliczenia mogą być niedostępne do wystawienia faktury na nowe konto."
+          }
+        },
+        "abort": {
+          "entry_unavailable": "Wpis integracji już nie istnieje.",
+          "cannot_connect": "Nie udało się sprawdzić kont w PGE. Spróbuj ponownie później.",
+          "account_unavailable": "Nie można już jednoznacznie dopasować nowego konta. Odśwież dane i spróbuj ponownie.",
+          "new_account_configured": "Nowe konto jest już skonfigurowane w „{other}”. Usuń ten wpis przed ponowną próbą.",
+          "reload_failed": "Konto zostało zmienione, ale nie udało się przeładować integracji. Sprawdź integrację i jej logi."
+        }
+      }
+    }
+  }
+}

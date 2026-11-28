@@ -9,11 +9,26 @@ from homeassistant import config_entries
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResult
+from homeassistant.util import slugify
 
 from .api import PgeScraper, PgeScraperError, describe_billing_account
-from .const import CONF_ACCOUNT_ID, DOMAIN
+from .const import CONF_ACCOUNT_ID, CONF_ENTITY_SLUG, DOMAIN
 
 ALL_POINTS_KEY = "__all__"
+
+
+def _entity_slug(username: str, account_id: Any) -> str:
+    return slugify(f"{username}_{account_id}") if account_id is not None else slugify(username)
+
+
+def _slug_in_use(entries: list, username: str, account_id: Any) -> bool:
+    slug = _entity_slug(username, account_id)
+    return any(
+        (entry.data.get(CONF_ENTITY_SLUG) or _entity_slug(
+            entry.data[CONF_USERNAME], entry.data.get(CONF_ACCOUNT_ID)
+        )) == slug
+        for entry in entries
+    )
 
 
 async def _async_fetch_accounts(hass: HomeAssistant, data: dict[str, str]) -> list[dict]:
@@ -58,7 +73,12 @@ class PgeEbokConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     for entry in self._async_current_entries()
                     if entry.data[CONF_USERNAME].lower() == username.lower()
                 }
-                self._available = [acc for acc in accounts if acc.get("id") not in existing_ids]
+                entries = self._async_current_entries()
+                self._available = [
+                    acc for acc in accounts
+                    if acc.get("id") not in existing_ids
+                    and not _slug_in_use(entries, username, acc.get("id"))
+                ]
 
                 if not accounts:
                     # No billing accounts reported at all; fall back to a single
@@ -120,6 +140,8 @@ class PgeEbokConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         await self.async_set_unique_id(f"{username.lower()}_{account_id}")
         self._abort_if_unique_id_configured()
+        if _slug_in_use(self._async_current_entries(), username, account_id):
+            return self.async_abort(reason="already_configured")
 
         return self.async_create_entry(
             title=import_data.get("label") or f"{username} ({account_id})",
@@ -136,6 +158,8 @@ class PgeEbokConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         unique_id = f"{self._username.lower()}_{account_id}" if account_id is not None else self._username.lower()
         await self.async_set_unique_id(unique_id)
         self._abort_if_unique_id_configured()
+        if _slug_in_use(self._async_current_entries(), self._username, account_id):
+            return self.async_abort(reason="already_configured")
 
         data: dict[str, Any] = {CONF_USERNAME: self._username, CONF_PASSWORD: self._password}
         if account_id is not None:

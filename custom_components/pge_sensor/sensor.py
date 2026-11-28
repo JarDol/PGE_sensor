@@ -20,7 +20,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import slugify
 
 from .entity_ids import account_number_for_entry, default_entity_id
-from .const import CONF_ACCOUNT_ID, DOMAIN
+from .const import CONF_ACCOUNT_ID, CONF_ENTITY_SLUG, DOMAIN
 from .settlement import bank_total, bank_zones
 from .coordinator import PgeEbokCoordinator
 
@@ -43,7 +43,9 @@ async def async_setup_entry(
     account_id = entry.data.get(CONF_ACCOUNT_ID)
     # Include the account/point id in the slug so multiple points for the same
     # user get distinct entities and devices instead of colliding.
-    slug = slugify(f"{username}_{account_id}") if account_id is not None else slugify(username)
+    slug = entry.data.get(CONF_ENTITY_SLUG) or (
+        slugify(f"{username}_{account_id}") if account_id is not None else slugify(username)
+    )
     device_name = entry.title or f"PGE Sensor ({username})"
 
     # Retire the legacy sensor: its source field is PLN, not energy. Keep the

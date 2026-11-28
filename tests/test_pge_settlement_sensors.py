@@ -141,4 +141,13 @@ class SensorTests(unittest.TestCase):
         self.setup(True,[record])
         self.assertIsNone(record.disabled_by)
 
+    def test_repaired_account_keeps_original_entity_and_device_unique_ids(self):
+        registry=Registry()
+        hass=types.SimpleNamespace(config_entries=types.SimpleNamespace(async_entries=lambda domain:[types.SimpleNamespace(disabled_by=None)]),registry=registry,data={'pge_sensor':{'test':types.SimpleNamespace(data=data(),last_update_success=True)}})
+        entry=types.SimpleNamespace(entry_id='test',data={'username':'test','account_id':2,'entity_slug':'test_1'},title='New account')
+        added=[]
+        asyncio.run(sensors.async_setup_entry(hass,entry,added.extend))
+        self.assertIn('test_1_balance', [entity.unique_id for entity in added])
+        self.assertEqual(added[0].device_info['identifiers'], {('pge_sensor','test_1')})
+
 if __name__=='__main__':unittest.main()

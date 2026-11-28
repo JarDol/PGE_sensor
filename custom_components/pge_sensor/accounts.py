@@ -83,3 +83,31 @@ def account_sort_key(account: dict[str, Any]) -> tuple[bool, bool, str]:
         not bool(account.get("defaultAccount")),
         describe_billing_account(account).casefold(),
     )
+
+
+def account_ppes(account: dict[str, Any]) -> set[str]:
+    """Return known PPE numbers, excluding missing or empty values."""
+    numbers = (point.get("number") or point.get("ppmNumber") for point in account.get("ppms") or [])
+    return {str(number).strip() for number in numbers if number and str(number).strip()}
+
+
+def find_account_successor(accounts: list[dict[str, Any]], account_id: Any) -> tuple[str, dict[str, Any]] | None:
+    """Match only an explicitly archived, single-PPE account to one single-PPE successor."""
+    current = [account for account in accounts if str(account.get("id")) == str(account_id)]
+    if len(current) != 1 or current[0].get("archived") is not True:
+        return None
+    ppes = account_ppes(current[0])
+    if len(ppes) != 1:
+        return None
+    ppe = next(iter(ppes))
+    candidates = [
+        account for account in accounts
+        if account.get("archived") is not True
+        and account.get("id") is not None
+        and str(account["id"]) != str(account_id)
+        and ppe in account_ppes(account)
+    ]
+    if (len(candidates) != 1 or candidates[0].get("archived") is not False
+            or account_ppes(candidates[0]) != ppes):
+        return None
+    return ppe, candidates[0]

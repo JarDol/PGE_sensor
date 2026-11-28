@@ -5,10 +5,12 @@ import logging
 from datetime import timedelta
 
 from homeassistant.core import HomeAssistant
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import BalanceInfo, PgeScraper, PgeScraperError
 from .const import DEFAULT_TIMEOUT
+from .repairs import async_check_account_replacement
 
 SCAN_INTERVAL = timedelta(hours=8)
 RETRY_INTERVAL = timedelta(minutes=30)
@@ -24,10 +26,12 @@ class PgeEbokCoordinator(DataUpdateCoordinator[BalanceInfo]):
         username: str,
         password: str,
         account_id: int | None = None,
+        entry: ConfigEntry | None = None,
     ) -> None:
         self._api = PgeScraper(username, password, timeout=DEFAULT_TIMEOUT)
         self._username = username
         self._account_id = account_id
+        self._entry = entry
         name = f"PGE Sensor ({username})" if account_id is None else f"PGE Sensor ({username} / {account_id})"
         super().__init__(
             hass,
@@ -37,6 +41,13 @@ class PgeEbokCoordinator(DataUpdateCoordinator[BalanceInfo]):
         )
 
     async def _async_update_data(self) -> BalanceInfo:
+        if self._entry is not None and self._account_id is not None:
+            try:
+                accounts = await self.hass.async_add_executor_job(self._api.get_billing_accounts)
+            except (PgeScraperError, ValueError, TypeError) as err:
+                _LOGGER.warning("Unable to check billing account replacement: %s", err)
+            else:
+                async_check_account_replacement(self.hass, self._entry, accounts)
         try:
             data = await self.hass.async_add_executor_job(self._api.get_balance_details, self._account_id)
             self._ensure_interval(SCAN_INTERVAL)

@@ -8,6 +8,7 @@ from homeassistant.helpers.typing import ConfigType
 
 from .const import CONF_ACCOUNT_ID, CONF_PASSWORD, CONF_USERNAME, DOMAIN
 from .coordinator import PgeEbokCoordinator
+from .repairs import async_delete_account_issue
 
 PLATFORMS: list[Platform] = [Platform.SENSOR]
 
@@ -24,6 +25,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         entry.data[CONF_USERNAME],
         entry.data[CONF_PASSWORD],
         entry.data.get(CONF_ACCOUNT_ID),
+        entry,
     )
 
     await coordinator.async_config_entry_first_refresh()
@@ -40,3 +42,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if unload_ok:
         hass.data[DOMAIN].pop(entry.entry_id, None)
     return unload_ok
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    async_delete_account_issue(hass, entry)

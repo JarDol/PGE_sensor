@@ -1,0 +1,22 @@
+{
+  "issues": {
+    "account_replaced": {
+      "title": "PGE replaced the billing account for PPE {ppe}",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Switch to the new account?",
+            "description": "Account **{old_account}** ({title}) was archived and PPE {ppe} is now on account **{new_account}**. Existing entities, entity IDs and history remain unchanged.\n\nCheck the old account's final invoice first: its balance will no longer be tracked. Settlement sensors may be unavailable until the new account receives an invoice."
+          }
+        },
+        "abort": {
+          "entry_unavailable": "The integration entry no longer exists.",
+          "cannot_connect": "Could not check the accounts with PGE. Try again later.",
+          "account_unavailable": "The replacement is no longer an unambiguous match. Refresh and try again.",
+          "new_account_configured": "The new account is already configured in \"{other}\". Remove that entry before retrying.",
+          "reload_failed": "The account was updated, but the integration could not reload. Check the integration and its logs."
+        }
+      }
+    }
+  }
+}

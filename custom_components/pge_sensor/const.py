@@ -6,5 +6,6 @@ from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 DOMAIN = "pge_sensor"
 DEFAULT_TIMEOUT = 15
 CONF_ACCOUNT_ID = "account_id"
+CONF_ENTITY_SLUG = "entity_slug"
 
 __all__ = ["DOMAIN", "CONF_USERNAME", "CONF_PASSWORD", "DEFAULT_TIMEOUT", "CONF_ACCOUNT_ID"]
