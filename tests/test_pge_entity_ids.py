@@ -41,6 +41,22 @@ class EntityIdTests(unittest.TestCase):
     def test_accounts_sharing_ppe_do_not_collide(self):
         self.assertNotEqual(ids.default_entity_id("123", "balance"), ids.default_entity_id("456", "balance"))
 
+    def test_ppe_is_added_without_replacing_account_disambiguation(self):
+        self.assertEqual(
+            ids.default_entity_id("123", "balance", ppe="590123456789012345"),
+            "sensor.pge_123_590123456789012345_saldo",
+        )
+        self.assertEqual(
+            ids.default_entity_id("123", "balance", multiple_accounts=False, ppe="590123"),
+            "sensor.pge_590123_saldo",
+        )
+
+    def test_invalid_ppe_characters_are_sanitized(self):
+        self.assertEqual(
+            ids.default_entity_id(None, "balance", ppe="PPE/12 34"),
+            "sensor.pge_ppe_12_34_saldo",
+        )
+
     def test_sensor_keys_are_distinct(self):
         generated = [ids.default_entity_id("123", key) for key in ids.SENSOR_KEYS]
         self.assertEqual(len(generated), len(set(generated)))

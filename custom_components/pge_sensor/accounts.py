@@ -83,3 +83,21 @@ def account_sort_key(account: dict[str, Any]) -> tuple[bool, bool, str]:
         not bool(account.get("defaultAccount")),
         describe_billing_account(account).casefold(),
     )
+
+
+def single_ppe_for_entity_names(account: dict[str, Any]) -> str | None:
+    """Return a PPE only when account data identifies exactly one supply point."""
+    numbers = set()
+    points = [*(account.get("ppms") or []), *(account.get("_ppe_document_points") or [])]
+    for point in points:
+        if not isinstance(point, dict):
+            return None
+        number = point.get("number") or point.get("ppmNumber")
+        if number is None or not str(number).strip():
+            return None
+        numbers.add(str(number).strip())
+
+    number = account.get("ppeNumber")
+    if number is not None and str(number).strip():
+        numbers.add(str(number).strip())
+    return next(iter(numbers)) if len(numbers) == 1 else None

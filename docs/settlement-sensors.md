@@ -35,7 +35,17 @@ W danych PGE `leftEnergyAmountSum` jest saldem surowym. Dostępna energia wynosi
 
 Zero jest poprawnym saldem. Brak salda, brak współczynnika, nieprawidłowe liczby lub niekompletna strefa oznaczają brak pewnego wyniku, a nie zero. Suma banku nie jest publikowana, jeśli brakuje składnika którejś ze stref udostępnionych przez PGE.
 
-To saldo **na datę faktury**, nie wirtualny akumulator aktualizowany na podstawie domowych pomiarów. Integracja nie wylicza bieżącego banku, dat wygaśnięcia każdej partii, taryf ani rzeczywistego kosztu po opuście.
+To saldo jest stanem **na datę faktury**, niezależnym od opcjonalnej projekcji licznikowej.
+
+## Zużycie do zapłaty z liczników
+
+Po wskazaniu liczników poboru i oddania, wspólna projekcja zasila bieżący magazyn oraz sensory `meter_deficit` i `meter_deficit_previous` (kWh). Pierwszy pokazuje niedobór od końca ostatniego rozliczenia, drugi odtwarza ostatni rozliczony okres od salda wcześniejszej faktury. Oddanie po opuście zmniejsza niedobór; saldo magazynu nie spada poniżej zera. Wartości są szacunkami, nie kosztem faktury, a grupowanie miesięczne nie odtwarza kolejności godzinowej.
+
+Obliczenia obsługują wyłącznie taryfę jednostrefową i wymagają kompletnych statystyk licznika, poprawnych partii oraz, dla poprzedniego okresu, sąsiadującej wcześniejszej faktury tego samego PPE. Brak danych lub druga strefa powoduje niedostępność. Zakładamy, że endpoint `datawarehouse` starszej faktury zwraca historyczne saldo dla tej faktury; nie potwierdzono tego rzeczywistymi danymi PGE. Porównaj atrybuty `magazyn_wyliczony_na_koniec` i `magazyn_z_faktury` oraz pobór i oddanie z fakturą.
+
+Wymagane są godzinowe statystyki przy początku okresu, na początku każdego miesiąca i na końcu poprzedniego okresu. Spadki licznika są wykrywane tylko między tymi punktami; reset, po którym wartość wzrosła ponad poprzedni odczyt, może pozostać niezauważony. Brak drugiej strefy w danych nie potwierdza taryfy jednostrefowej — należy samodzielnie sprawdzić taryfę.
+
+PPE można opcjonalnie dodać do identyfikatorów nowych encji podczas dodawania integracji. Domyślnie opcja jest wyłączona, a brak jednoznacznego PPE zachowuje dotychczasową konwencję. Istniejące identyfikatory nie są zmieniane. Przy wyborze wszystkich kont liczniki w formularzu dotyczą pierwszego konta; liczniki pozostałych kont należy ustawić osobno w opcjach każdej integracji.
 
 ## Zwykły odbiorca i brak danych
 

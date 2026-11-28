@@ -1,0 +1,81 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "PGE eBOK login",
+        "description": "PPE is added to new entity IDs only when PGE identifies exactly one supply point for the selected account. If the number is missing or multiple points are reported, the existing naming convention is used. Registered entity IDs are never changed.",
+        "data": {
+          "username": "Login (e-mail)",
+          "password": "Password",
+          "ppe_entity_names": "Add the PPE number to new entity IDs"
+        }
+      },
+      "select_point": {
+        "title": "Select billing account",
+        "data": {
+          "point": "Billing account"
+        }
+      },
+      "meters": {
+        "title": "Energy meters (optional)",
+        "description": "Account: {account}\n\nSingle-zone tariffs only (e.g. G11). Pick grid import and export meters for this account to project the settled bank and energy to pay. Leave empty to skip; you can configure meters later in each account's options.",
+        "data": {
+          "meter_import_entity": "Grid import energy meter",
+          "meter_export_entity": "Grid export energy meter",
+          "precision": "Current bank precision",
+          "opust_factor": "Opust factor (override)"
+        },
+        "data_description": {
+          "meter_import_entity": "Cumulative kWh meter (e.g. bidirectional meter or inverter) with long-term statistics.",
+          "meter_export_entity": "Cumulative kWh meter of energy fed into the grid.",
+          "precision": "Rounding step for the state and energy attributes. A larger step means fewer sensor updates and fewer database rows.",
+          "opust_factor": "Empty = factor reported by PGE in the last settlement, or 0.8 when PGE has none. Typically 0.8 up to 10 kW, 0.7 for 10–50 kW."
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "Invalid login or password.",
+      "cannot_connect": "Could not connect to PGE. Try again later.",
+      "unknown": "Unexpected error.",
+      "meters_incomplete": "Pick both meters or neither.",
+      "meters_identical": "Import and export meters must be different sensors."
+    },
+    "abort": {
+      "already_configured": "This account is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Energy bank from meters",
+        "description": "Single-zone tariffs only (e.g. G11). Meters and settings of the current energy bank. Clear both meters to remove that sensor.",
+        "data": {
+          "meter_import_entity": "Grid import energy meter",
+          "meter_export_entity": "Grid export energy meter",
+          "precision": "Current bank precision",
+          "opust_factor": "Opust factor (override)"
+        },
+        "data_description": {
+          "meter_import_entity": "Cumulative kWh meter (e.g. bidirectional meter or inverter) with long-term statistics.",
+          "meter_export_entity": "Cumulative kWh meter of energy fed into the grid.",
+          "precision": "Rounding step for the state and energy attributes. A larger step means fewer sensor updates and fewer database rows.",
+          "opust_factor": "Empty = factor reported by PGE in the last settlement, or 0.8 when PGE has none. Typically 0.8 up to 10 kW, 0.7 for 10–50 kW."
+        }
+      }
+    },
+    "error": {
+      "meters_incomplete": "Pick both meters or neither.",
+      "meters_identical": "Import and export meters must be different sensors."
+    }
+  },
+  "selector": {
+    "precision": {
+      "options": {
+        "0.01": "0.01 kWh",
+        "0.1": "0.1 kWh",
+        "0.5": "0.5 kWh",
+        "1": "1 kWh"
+      }
+    }
+  }
+}

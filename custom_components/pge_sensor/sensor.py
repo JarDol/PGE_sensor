@@ -1,8 +1,11 @@
 """Sensor platform for the PGE Sensor integration."""
 from __future__ import annotations
 
+import logging
+from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timedelta
+from math import isfinite
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -11,20 +14,32 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import CONF_USERNAME
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.const import ATTR_UNIT_OF_MEASUREMENT, CONF_USERNAME, UnitOfEnergy
+from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from homeassistant.util import slugify
+from homeassistant.util import dt as dt_util, slugify
+from homeassistant.util.unit_conversion import EnergyConverter
 
 from .entity_ids import account_number_for_entry, default_entity_id
-from .const import CONF_ACCOUNT_ID, DOMAIN
-from .settlement import bank_total, bank_zones
+from .const import (
+    CONF_ACCOUNT_ID, CONF_METER_EXPORT, CONF_METER_IMPORT, CONF_OPUST_FACTOR, CONF_PRECISION, DOMAIN,
+    CONF_PPE, CONF_PPE_ENTITY_NAMES,
+)
+from .local_bank import (
+    DEFAULT_FACTOR, DEFAULT_STEP, period_reading_days, projection_start, reading_days,
+    settled_history, simulate_bank,
+)
+from .settlement import bank_total, bank_zones, numeric
 from .coordinator import PgeEbokCoordinator
 
 MONETARY_UNIT = "PLN"
+METER_STATISTICS_INTERVAL = timedelta(hours=1)
+_LOGGER = logging.getLogger(__name__)
 
 
 @dataclass
@@ -86,15 +101,29 @@ async def async_setup_entry(
         PgeDueDateSensor(coordinator, slug, username, device_name),
     ]
 
+    meters = (entry.options.get(CONF_METER_IMPORT), entry.options.get(CONF_METER_EXPORT))
+    if all(meters):
+        projection = MeterProjection(
+            hass, coordinator, meters,
+            step=entry.options.get(CONF_PRECISION, DEFAULT_STEP),
+            factor=entry.options.get(CONF_OPUST_FACTOR))
+        entities.extend(cls(coordinator, slug, username, device_name, projection) for cls in
+                        (PgeMeterBankSensor, PgeMeterDeficitSensor, PgeMeterPreviousDeficitSensor))
+        entry.async_on_unload(projection.async_start())
     multiple_accounts = sum(
         item.disabled_by is None for item in hass.config_entries.async_entries(DOMAIN)
     ) > 1
     account_number = account_number_for_entry(entry.data, entry.title)
+    registered_unique_ids = {
+        item.unique_id for item in er.async_entries_for_config_entry(registry, entry.entry_id)
+    }
+    ppe = entry.data.get(CONF_PPE) if entry.data.get(CONF_PPE_ENTITY_NAMES) else None
     for entity in entities:
-        key = entity.unique_id.removeprefix(f"{slug}_")
-        entity.entity_id = default_entity_id(
-            account_number, key, multiple_accounts=multiple_accounts
-        )
+        if entity.unique_id not in registered_unique_ids:
+            key = entity.unique_id.removeprefix(f"{slug}_")
+            entity.entity_id = default_entity_id(
+                account_number, key, multiple_accounts=multiple_accounts, ppe=ppe
+            )
 
     async_add_entities(entities)
 
@@ -474,3 +503,321 @@ class PgeActualInvoiceSensor(PgeSettlementValueSensor):
         return {"invoice_number": data.actual_invoice_number if data else None,
                 "issue_date": data.actual_invoice_date if data else None,
                 "historical_invoice": True}
+
+
+def _meter_readings(
+    hass: HomeAssistant, meters: tuple[str, str], days: list[date]
+) -> list[tuple[date, float, float]]:
+    """Cumulative kWh at local midnight of each day, from hourly long-term statistics.
+
+    Runs in the recorder executor. Missing boundary readings are not estimated.
+    """
+    from homeassistant.components.recorder.statistics import statistics_during_period
+
+    readings = []
+    for day in days:
+        moment = dt_util.start_of_local_day(day)
+        stats = statistics_during_period(
+            hass, moment - timedelta(days=1), moment, set(meters), "hour",
+            {"energy": UnitOfEnergy.KILO_WATT_HOUR}, {"state"},
+        )
+        rows = [(stats.get(meter) or [{}])[-1] for meter in meters]
+        starts = [numeric(row.get("start")) for row in rows]
+        if any(start is None or start < moment.timestamp() - 3600 for start in starts):
+            continue
+        values = [numeric(row.get("state")) for row in rows]
+        if None not in values:
+            readings.append((day, float(values[0]), float(values[1])))
+    return readings
+
+
+class MeterProjection:
+    """Share validated meter projections across the three sensors."""
+
+    def __init__(
+        self, hass: HomeAssistant, coordinator: PgeEbokCoordinator, meters: tuple[str, str],
+        *, step: float = DEFAULT_STEP, factor: float | None = None,
+    ) -> None:
+        self.hass = hass
+        self.coordinator = coordinator
+        self._meters = meters
+        self._step = step
+        self._factor_override = factor
+        self._start: date | None = None
+        self._readings: list[tuple[date, float, float]] = []
+        self._previous_readings: list[tuple[date, float, float]] = []
+        self.current: dict[str, Any] | None = None
+        self.previous: dict[str, Any] | None = None
+        self._problems: dict[str, str | None] = {}
+        self._listeners: list[Callable[[], None]] = []
+        self._refresh_generation = 0
+        self._stopped = False
+
+    @callback
+    def async_start(self) -> Callable[[], None]:
+        unsubs = [
+            async_track_state_change_event(self.hass, list(self._meters), self._handle_meter_change),
+            async_track_time_interval(self.hass, self._async_refresh_readings, METER_STATISTICS_INTERVAL),
+            self.coordinator.async_add_listener(self._handle_coordinator_update),
+        ]
+        self.hass.async_create_task(self._async_refresh_readings())
+
+        def stop() -> None:
+            self._stopped = True
+            self._refresh_generation += 1
+            for unsub in unsubs:
+                unsub()
+        return stop
+
+    def async_add_listener(self, listener: Callable[[], None]) -> Callable[[], None]:
+        self._listeners.append(listener)
+        return lambda: self._listeners.remove(listener)
+
+    def _notify(self) -> None:
+        for listener in list(self._listeners):
+            listener()
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        self._refresh_generation += 1
+        self._start = None
+        self._readings = []
+        self._previous_readings = []
+        self.current = self.previous = None
+        self._notify()
+        self.hass.async_create_task(self._async_refresh_readings())
+
+    @callback
+    def _handle_meter_change(self, _event: Event) -> None:
+        self._recalculate()
+        self._notify()
+
+    async def _async_refresh_readings(self, _now: datetime | None = None) -> None:
+        data = self.coordinator.data
+        period = data.billing_period if data else None
+        start = projection_start(period)
+        self._refresh_generation += 1
+        generation = self._refresh_generation
+        self._start = start
+        self._readings = []
+        self._previous_readings = []
+        self._recalculate()
+        self._notify()
+        if start and start <= dt_util.now().date() and "recorder" in self.hass.config.components:
+            from homeassistant.components.recorder import get_instance
+
+            days = reading_days(start, dt_util.now().date())
+            executor = get_instance(self.hass).async_add_executor_job
+            readings = await executor(
+                _meter_readings, self.hass, self._meters, days)
+            if generation != self._refresh_generation:
+                return
+            self._readings = readings
+            previous_days = period_reading_days(period)
+            if previous_days and data.previous_energy_storage is not None:
+                previous = await executor(_meter_readings, self.hass, self._meters, previous_days)
+                if generation != self._refresh_generation:
+                    return
+                self._previous_readings = previous
+        if self._stopped:
+            return
+        self._recalculate()
+        self._notify()
+
+    def _current_kwh(self, entity_id: str) -> float | None:
+        state = self.hass.states.get(entity_id)
+        if state is None:
+            return None
+        try:
+            value = EnergyConverter.convert(
+                float(state.state), state.attributes.get(ATTR_UNIT_OF_MEASUREMENT),
+                UnitOfEnergy.KILO_WATT_HOUR)
+            return value if isfinite(value) and value >= 0 else None
+        except (TypeError, ValueError, HomeAssistantError):
+            return None
+
+    def _recalculate(self) -> None:
+        self.current, current_problem = self._project()
+        self.previous, previous_problem = self._project_previous()
+        for kind, problem in (("bieżący okres", current_problem), ("poprzedni okres", previous_problem)):
+            if problem and problem != self._problems.get(kind):
+                _LOGGER.warning("PGE %s: %s", kind, problem)
+            self._problems[kind] = problem
+
+    def _simulate(self, storage, readings, today):
+        advertised = (storage or {}).get("zones") or {}
+        if any(name.startswith("Strefa 2") for name in advertised):
+            return None, "taryfy dwustrefowe nie są obsługiwane"
+        zone = advertised.get("Strefa 1") or advertised.get("Strefa 1 w sumie")
+        if not isinstance(zone, dict) or (history := settled_history(zone)) is None:
+            return None, "brak pełnych danych partii magazynu z rozliczenia"
+        if any(not isfinite(value) or value < 0 for _, imp, exp in readings for value in (imp, exp)):
+            return None, "nieprawidłowe statystyki liczników"
+        if any(next_imp < imp or next_exp < exp
+               for (_, imp, exp), (_, next_imp, next_exp) in zip(readings, readings[1:])):
+            return None, "wykryto spadek wartości licznika; nie można obliczyć magazynu"
+        pge_factor = numeric((zone.get("dataWarehouseSummary") or {}).get("factor"))
+        if pge_factor is not None and not 0 < pge_factor <= 1:
+            return None, "nieprawidłowy współczynnik opustu PGE"
+        if self._factor_override is not None:
+            factor, source = self._factor_override, "ręczny"
+        elif pge_factor is not None:
+            factor, source = pge_factor, "PGE"
+        else:
+            factor, source = DEFAULT_FACTOR, "domyślny"
+        result = simulate_bank(history, factor, readings, today, self._step)
+        result.update({"factor_zrodlo": source, "factor_pge": pge_factor, "dokladnosc": self._step})
+        return result, None
+
+    def _project(self) -> tuple[dict[str, Any] | None, str | None]:
+        data = self.coordinator.data
+        if not data:
+            return None, None
+        if self._start is None:
+            return None, "brak okresu ostatniego rzeczywistego rozliczenia"
+        today = dt_util.now().date()
+        if self._start > today:
+            return None, "okres ostatniego rozliczenia jeszcze się nie zakończył"
+        if "recorder" not in self.hass.config.components:
+            return None, "integracja recorder jest wyłączona — brak statystyk liczników"
+        if [reading[0] for reading in self._readings] != reading_days(self._start, today):
+            return None, f"brak statystyk liczników {', '.join(self._meters)} na początku okresu lub miesiąca"
+        current = [self._current_kwh(meter) for meter in self._meters]
+        if None in current:
+            return None, "bieżący odczyt licznika jest niedostępny lub nieprawidłowy"
+
+        readings = [*self._readings, (today, current[0], current[1])]
+        result, problem = self._simulate(data.energy_storage, readings, today)
+        if result is None:
+            return None, problem
+        settled = bank_total(data.energy_storage)
+        result.update({
+            "liczone_od": self._start.isoformat(),
+            "bank_z_rozliczenia": round(settled, 1) if settled is not None else None,
+            "licznik_pobrana": self._meters[0],
+            "licznik_oddana": self._meters[1],
+        })
+        return result, None
+
+    def _project_previous(self) -> tuple[dict[str, Any] | None, str | None]:
+        data = self.coordinator.data
+        if not data or not self._start or self._start > dt_util.now().date():
+            return None, None
+        if "recorder" not in self.hass.config.components:
+            return None, None
+        if data.previous_energy_storage is None:
+            return None, "brak magazynu z poprzedniej faktury tego samego PPE"
+        zones = (data.energy_storage or {}).get("zones") or {}
+        if any(name.startswith("Strefa 2") for name in zones):
+            return None, "taryfy dwustrefowe nie są obsługiwane"
+        if not (zones.get("Strefa 1") or zones.get("Strefa 1 w sumie")):
+            return None, "brak danych strefy ostatniego rozliczenia"
+        days = period_reading_days(data.billing_period)
+        if not days or [item[0] for item in self._previous_readings] != days:
+            return None, "brak statystyk liczników na cały poprzedni okres"
+        result, problem = self._simulate(data.previous_energy_storage, self._previous_readings,
+                                         days[-1] - timedelta(days=1))
+        if result is not None:
+            result.update({
+                "okres": data.billing_period,
+                "magazyn_z_okresu": data.previous_billing_period,
+                "pobrana_faktura": data.consumed_energy,
+                "oddana_faktura": data.feed_in_energy,
+                "magazyn_wyliczony_na_koniec": result["pozostalo"],
+                "magazyn_z_faktury": bank_total(data.energy_storage),
+            })
+        return result, problem
+
+
+class PgeMeterSensor(PgeBaseSensor):
+    _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
+    _ATTRIBUTES: tuple[str, ...] = ()
+
+    def __init__(self, coordinator, slug, username, device_name, projection: MeterProjection) -> None:
+        super().__init__(coordinator, slug, username, device_name)
+        self._projection = projection
+        self._attr_suggested_display_precision = len(f"{projection._step:g}".partition(".")[2])
+
+    @property
+    def _result(self):
+        return self._projection.current
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(self._projection.async_add_listener(self.async_write_ha_state))
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """The shared projection notifies entities after recalculation."""
+
+    @property
+    def available(self) -> bool:
+        return super().available and self._result is not None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        attrs = super().extra_state_attributes
+        if self._result:
+            attrs.update({key: self._result[key] for key in self._ATTRIBUTES})
+        return attrs
+
+
+class PgeMeterBankSensor(PgeMeterSensor):
+    _attr_device_class = SensorDeviceClass.ENERGY_STORAGE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:home-battery"
+    _attr_name = "PGE Magazyn energii — bieżący z licznika"
+
+    @property
+    def unique_id(self) -> str:
+        return f"{self._slug}_meter_bank"
+
+    @property
+    def native_value(self) -> float | None:
+        return self._result["pozostalo"] if self._result else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        attrs = super().extra_state_attributes
+        if self._result:
+            attrs.update({k: v for k, v in self._result.items() if k != "pozostalo"})
+        return attrs
+
+
+class PgeMeterDeficitSensor(PgeMeterSensor):
+    _attr_device_class = SensorDeviceClass.ENERGY
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:transmission-tower-import"
+    _attr_name = "PGE Zużycie do zapłaty — bieżący okres"
+    _ATTRIBUTES = ("deficyt_od", "liczone_od", "pobrana_od_startu", "oddana_od_startu",
+                   "oddana_po_opuscie", "wygaslo", "factor", "factor_zrodlo", "dokladnosc")
+
+    @property
+    def unique_id(self) -> str:
+        return f"{self._slug}_meter_deficit"
+
+    @property
+    def native_value(self) -> float | None:
+        return self._result["deficyt"] if self._result else None
+
+
+class PgeMeterPreviousDeficitSensor(PgeMeterSensor):
+    _attr_device_class = SensorDeviceClass.ENERGY
+    _attr_state_class = None
+    _attr_icon = "mdi:file-compare"
+    _attr_name = "PGE Zużycie do zapłaty — poprzedni okres"
+    _ATTRIBUTES = ("okres", "magazyn_z_okresu", "deficyt_od", "pobrana_od_startu", "pobrana_faktura",
+                   "oddana_od_startu", "oddana_faktura", "oddana_po_opuscie", "magazyn_wyliczony_na_koniec",
+                   "magazyn_z_faktury", "wygaslo", "factor", "factor_zrodlo", "dokladnosc")
+
+    @property
+    def unique_id(self) -> str:
+        return f"{self._slug}_meter_deficit_previous"
+
+    @property
+    def _result(self):
+        return self._projection.previous
+
+    @property
+    def native_value(self) -> float | None:
+        return self._result["deficyt"] if self._result else None

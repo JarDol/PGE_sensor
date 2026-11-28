@@ -45,6 +45,8 @@ class BalanceInfo:
     actual_invoice_number: Optional[str] = None
     actual_invoice_date: Optional[str] = None
     prosument: Optional[bool] = None
+    previous_energy_storage: dict | None = None
+    previous_billing_period: Optional[str] = None
 
 
 class PgeScraper:
@@ -84,6 +86,11 @@ class PgeScraper:
                     try:
                         documents = self._get_documents(account["id"])
                         account["ppms"] = points_from_documents(documents)
+                        account["_ppe_document_points"] = [
+                            {"number": item.get("ppmNumber") or (item.get("ppm") or {}).get("ppmNumber")}
+                            for document in documents
+                            for item in document.get("ppmConsumptions") or []
+                        ]
                     except (PgeScraperError, requests.RequestException, ValueError, TypeError):
                         _LOGGER.debug("Supply-point details unavailable for an account")
             return sorted(accounts, key=account_sort_key)
@@ -97,7 +104,7 @@ class PgeScraper:
         billing account is used, preserving the historical single-account behavior.
         """
         from .settlement import (
-            billing_period as settlement_period, latest_actual, latest_invoice, numeric,
+            billing_period as settlement_period, latest_actual, latest_invoice, numeric, previous_actual,
         )
 
         # Always perform a fresh login to ensure the access token is valid (it expires over time)
@@ -177,6 +184,7 @@ class PgeScraper:
         # Its financial amount is still valid; do not require energy details.
         actual_invoice = latest_invoice(documents)
         settlement_date = settlement_invoice = settlement_amount = None
+        previous_energy_storage = previous_billing_period = None
         forecast_energy = forecast_period = None
         if target_doc and target_doc.get("documentType") == "PREPAYMENT_INVOICE":
             forecasts = target_doc.get("ppmConsumptions") or []
@@ -195,17 +203,11 @@ class PgeScraper:
             settlement_invoice = actual.get("documentNumber")
             billing_period, settlement_date = settlement_period(ppm)
             ppe = ppm.get("ppmNumber")
-            document_id = actual.get("documentId")
-            ppm_id = (ppm.get("ppm") or {}).get("id")
-            if actual.get("prosument") is True and document_id and ppm_id:
-                url = f"{self.BASE_URL}/mbok-service-v1/billingAccountsDocument/{document_id}/datawarehouse/{ppm_id}"
-                try:
-                    response = self._session.get(url, timeout=self._timeout)
-                    response.raise_for_status()
-                    payload = response.json()
-                    energy_storage = payload if isinstance(payload, dict) else None
-                except (requests.RequestException, ValueError):
-                    _LOGGER.warning("Unable to retrieve settlement bank; leaving it unknown")
+            energy_storage = self._get_bank(actual)
+            previous = previous_actual(documents, actual)
+            if previous:
+                previous_billing_period, _ = settlement_period(previous["ppmConsumptions"][0])
+                previous_energy_storage = self._get_bank(previous)
 
         return BalanceInfo(
             amount=amount,
@@ -225,12 +227,30 @@ class PgeScraper:
             settlement_date=settlement_date, settlement_invoice=settlement_invoice,
             settlement_amount=settlement_amount, forecast_energy=forecast_energy,
             forecast_period=forecast_period,
+            previous_energy_storage=previous_energy_storage,
+            previous_billing_period=previous_billing_period,
             actual_invoice_amount=numeric(actual_invoice.get("totalAmount")) if actual_invoice else None,
             actual_invoice_number=actual_invoice.get("documentNumber") if actual_invoice else None,
             actual_invoice_date=str(actual_invoice.get("creationDate") or "")[:10] or None if actual_invoice else None,
             prosument=(target_doc.get("prosument") if target_doc and isinstance(target_doc.get("prosument"), bool)
                        else actual_invoice.get("prosument") if actual_invoice else None)
         )
+
+    def _get_bank(self, document: dict) -> dict | None:
+        point = document["ppmConsumptions"][0]
+        ppm_id = (point.get("ppm") or {}).get("id")
+        document_id = document.get("documentId")
+        if document.get("prosument") is not True or not document_id or not ppm_id:
+            return None
+        url = f"{self.BASE_URL}/mbok-service-v1/billingAccountsDocument/{document_id}/datawarehouse/{ppm_id}"
+        try:
+            response = self._session.get(url, timeout=self._timeout)
+            response.raise_for_status()
+            payload = response.json()
+        except (requests.RequestException, ValueError):
+            _LOGGER.warning("Unable to retrieve settlement bank; leaving it unknown")
+            return None
+        return payload if isinstance(payload, dict) else None
 
     def _login(self) -> None:
         payload = {
