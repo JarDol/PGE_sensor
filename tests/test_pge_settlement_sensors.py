@@ -1,6 +1,6 @@
 """Test sensor values/setup using small HA interfaces, not live credentials."""
 import asyncio
-from datetime import date
+from datetime import date, datetime, timezone
 from enum import Enum
 import importlib.util
 from pathlib import Path
@@ -30,6 +30,10 @@ class Registry:
     def async_update_entity(self, entity_id, **kwargs):
         entry=next(x for x in self.entries if x.entity_id==entity_id)
         for k,v in kwargs.items():setattr(entry,k,v)
+    def async_get_entity_id(self, domain, platform, unique_id):
+        return next((x.entity_id for x in self.entries if x.unique_id==unique_id), None)
+    def async_remove(self, entity_id):
+        self.entries=[x for x in self.entries if x.entity_id!=entity_id]
 
 def module(name, **members):
     m=types.ModuleType(name)
@@ -40,12 +44,19 @@ stubs={
     'homeassistant': module('homeassistant'),
     'homeassistant.components': module('homeassistant.components'),
     'homeassistant.components.sensor': module('homeassistant.components.sensor', SensorEntity=SensorEntity,
-        SensorDeviceClass=types.SimpleNamespace(MONETARY='monetary', ENERGY='energy', DATE='date'),
-        SensorStateClass=types.SimpleNamespace(TOTAL='total', TOTAL_INCREASING='total_increasing')),
+        SensorDeviceClass=types.SimpleNamespace(MONETARY='monetary', ENERGY='energy', DATE='date',
+            ENERGY_STORAGE='energy_storage'),
+        SensorStateClass=types.SimpleNamespace(TOTAL='total', TOTAL_INCREASING='total_increasing',
+            MEASUREMENT='measurement')),
     'homeassistant.config_entries': module('homeassistant.config_entries', ConfigEntry=object),
-    'homeassistant.const': module('homeassistant.const', CONF_USERNAME='username', CONF_PASSWORD='password'),
-    'homeassistant.core': module('homeassistant.core', HomeAssistant=object, callback=lambda fn:fn),
+    'homeassistant.const': module('homeassistant.const', CONF_USERNAME='username', CONF_PASSWORD='password',
+        ATTR_UNIT_OF_MEASUREMENT='unit_of_measurement',
+        UnitOfEnergy=types.SimpleNamespace(KILO_WATT_HOUR='kWh')),
+    'homeassistant.core': module('homeassistant.core', HomeAssistant=object, Event=object, callback=lambda fn:fn),
+    'homeassistant.exceptions': module('homeassistant.exceptions', HomeAssistantError=Exception),
     'homeassistant.helpers': module('homeassistant.helpers'),
+    'homeassistant.helpers.event': module('homeassistant.helpers.event',
+        async_track_state_change_event=None, async_track_time_interval=None),
     'homeassistant.helpers.entity': module('homeassistant.helpers.entity', DeviceInfo=dict),
     'homeassistant.helpers.entity_registry': module('homeassistant.helpers.entity_registry',
         async_get=lambda hass:hass.registry,
@@ -53,7 +64,8 @@ stubs={
         RegistryEntryDisabler=Disabler),
     'homeassistant.helpers.entity_platform': module('homeassistant.helpers.entity_platform', AddEntitiesCallback=object),
     'homeassistant.helpers.update_coordinator': module('homeassistant.helpers.update_coordinator', CoordinatorEntity=CoordinatorEntity),
-    'homeassistant.util': module('homeassistant.util', slugify=lambda value:value),
+    'homeassistant.util': module('homeassistant.util', slugify=lambda value:value, dt=None),
+    'homeassistant.util.unit_conversion': module('homeassistant.util.unit_conversion', EnergyConverter=None),
     PACKAGE+'.coordinator': module(PACKAGE+'.coordinator', PgeEbokCoordinator=object),
 }
 spec=importlib.util.spec_from_file_location(PACKAGE+'.sensor',ROOT/'sensor.py')
@@ -73,6 +85,62 @@ def sensor(cls, values=None, **kwargs):
     return cls(coordinator,'test_1','test','Test',**kwargs)
 
 class SensorTests(unittest.TestCase):
+    def test_meter_readings_reject_stale_hour(self):
+        midnight=datetime(2026,7,1,tzinfo=timezone.utc)
+        records={'sensor.import':[{'start':midnight.timestamp()-3600,'state':100}],
+                 'sensor.export':[{'start':midnight.timestamp()-7200,'state':200}]}
+        recorder=module('homeassistant.components.recorder')
+        stats=module('homeassistant.components.recorder.statistics',
+                     statistics_during_period=lambda *args: records)
+        with patch.dict(sys.modules, {'homeassistant.components.recorder':recorder,
+                                     'homeassistant.components.recorder.statistics':stats}):
+            with patch.object(sensors, 'dt_util', types.SimpleNamespace(start_of_local_day=lambda day:midnight)):
+                self.assertEqual(sensors._meter_readings(None,('sensor.import','sensor.export'),[midnight.date()]),[])
+                records['sensor.export'][0]['start']=midnight.timestamp()-3600
+                self.assertEqual(sensors._meter_readings(None,('sensor.import','sensor.export'),[midnight.date()]),
+                                 [(midnight.date(),100,200)])
+
+    def meter_bank(self, storage=None, factor=None, step=.1):
+        storage = storage if storage is not None else {
+            'zones': {'Strefa 1': {
+                'dataWarehouseSummary': {'leftEnergyAmountSum': 100, 'factor': .8},
+                'dataWarehousePpm': [{'insertToGridDate': '2026-06-01', 'leftEnergyAmount': 100}],
+            }}}
+        entity=sensor(sensors.PgeMeterBankSensor,data(energy_storage=storage),
+                      meters=('sensor.import','sensor.export'),factor=factor,step=step)
+        entity._start=date(2026,7,1)
+        entity._readings=[(date(2026,7,1),1000,500)]
+        entity.hass=types.SimpleNamespace(config=types.SimpleNamespace(components={'recorder'}))
+        entity._current_kwh=lambda meter: {'sensor.import':1010,'sensor.export':525}[meter]
+        return entity
+
+    def project(self, entity):
+        with patch.object(sensors, 'dt_util', types.SimpleNamespace(now=lambda:types.SimpleNamespace(date=lambda:date(2026,7,15)))):
+            return entity._project()
+
+    def test_meter_bank_factor_precision_and_fallback(self):
+        result,problem=self.project(self.meter_bank(factor=.7,step=.5))
+        self.assertIsNone(problem)
+        self.assertEqual((result['pozostalo'],result['factor_zrodlo'],result['dokladnosc']),(77.5,'ręczny',.5))
+        entity=self.meter_bank()
+        del entity.coordinator.data.energy_storage['zones']['Strefa 1']['dataWarehouseSummary']['factor']
+        result,problem=self.project(entity)
+        self.assertIsNone(problem)
+        self.assertEqual((result['pozostalo'],result['factor_zrodlo']),(90,'domyślny'))
+
+    def test_meter_bank_refuses_multizone_and_incomplete_data(self):
+        entity=self.meter_bank()
+        entity.coordinator.data.energy_storage['zones']['Strefa 2 w sumie']={}
+        self.assertIn('dwustrefowe',self.project(entity)[1])
+        entity=self.meter_bank(storage={'zones': {}})
+        self.assertIn('partii',self.project(entity)[1])
+        entity=self.meter_bank()
+        entity._readings=[]
+        self.assertIn('statystyk',self.project(entity)[1])
+        entity=self.meter_bank()
+        entity._current_kwh=lambda meter: 0
+        self.assertIn('spadek',self.project(entity)[1])
+
     def test_snapshot_energy_has_no_counter_state_class(self):
         for cls in (sensors.PgeConsumedEnergySensor,sensors.PgeFeedInEnergySensor,sensors.PgeForecastEnergySensor,sensors.PgeEnergyStorageSensor,sensors.PgeBankZoneSensor):
             self.assertIsNone(cls._attr_state_class)
@@ -109,10 +177,10 @@ class SensorTests(unittest.TestCase):
         self.assertFalse(sensor(sensors.PgeSettlementValueSensor,data(settlement_amount=None)).available)
         self.assertTrue(sensor(sensors.PgeSettlementValueSensor,data(settlement_amount=0)).available)
 
-    def setup(self, prosument, registry=()):
+    def setup(self, prosument, registry=(), options=None):
         registry=Registry(registry)
         hass=types.SimpleNamespace(config_entries=types.SimpleNamespace(async_entries=lambda domain:[types.SimpleNamespace(disabled_by=None)]),registry=registry,data={'pge_sensor':{'test':types.SimpleNamespace(data=data(prosument=prosument),last_update_success=True)}})
-        entry=types.SimpleNamespace(entry_id='test',data={'username':'test','account_id':1},title='Test')
+        entry=types.SimpleNamespace(entry_id='test',data={'username':'test','account_id':1},title='Test',options=options or {})
         added=[];asyncio.run(sensors.async_setup_entry(hass,entry,added.extend))
         return added,registry
 
@@ -140,5 +208,18 @@ class SensorTests(unittest.TestCase):
         record=types.SimpleNamespace(entity_id='sensor.bank',unique_id='test_1_energy_storage',disabled_by=Disabler.INTEGRATION)
         self.setup(True,[record])
         self.assertIsNone(record.disabled_by)
+
+    def test_enabling_meters_preserves_existing_registry_ids(self):
+        record=types.SimpleNamespace(entity_id='sensor.my_custom_balance',unique_id='test_1_balance',disabled_by=None)
+        added,registry=self.setup(True,[record],{
+            'meter_import_entity':'sensor.import',
+            'meter_export_entity':'sensor.export',
+            'precision':.5,
+            'opust_factor':.7,
+        })
+        self.assertEqual(registry.entries,[record])
+        self.assertEqual(record.entity_id,'sensor.my_custom_balance')
+        bank=next(e for e in added if isinstance(e,sensors.PgeMeterBankSensor))
+        self.assertEqual((bank.unique_id,bank._step,bank._factor_override),('test_1_meter_bank',.5,.7))
 
 if __name__=='__main__':unittest.main()
