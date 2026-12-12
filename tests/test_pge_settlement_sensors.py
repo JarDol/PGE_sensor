@@ -206,6 +206,25 @@ class MeterProjectionTests(unittest.TestCase):
         results,_=self.projection(values,[(date(2026,3,1),0,0)],[(date(2026,1,1),0,0)])
         self.assertFalse(results[2][2])
 
+    def test_same_rounded_state_does_not_notify_listeners(self):
+        hass=types.SimpleNamespace(config=types.SimpleNamespace(components={'recorder'}),
+            states=types.SimpleNamespace(get=lambda e:types.SimpleNamespace(
+                state='0', attributes={})))
+        coordinator=types.SimpleNamespace(data=data(), last_update_success=True, name='PGE test')
+        projection=sensors.MeterProjection(hass,coordinator,('sensor.imp','sensor.exp'),step=0.1)
+
+        updates=[]
+        projection.async_add_listener(lambda: updates.append('update'))
+        projection.current={'pozostalo': 1.05, 'deficyt': 0.04, 'partie': []}
+        projection.previous={'pozostalo': 2.15, 'deficyt': 0.06, 'partie': []}
+
+        projection._notify()
+        projection.current={'pozostalo': 1.04, 'deficyt': 0.05, 'partie': []}
+        projection.previous={'pozostalo': 2.14, 'deficyt': 0.06, 'partie': []}
+        projection._notify()
+
+        self.assertEqual(updates, ['update'])
+
     def test_meters_create_three_entities_and_removal_drops_them(self):
         unsubscribed=[]
         hass=types.SimpleNamespace(config_entries=None,registry=Registry(),async_create_task=lambda coro:coro.close(),
