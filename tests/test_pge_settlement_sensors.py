@@ -206,6 +206,22 @@ class MeterProjectionTests(unittest.TestCase):
         results,_=self.projection(values,[(date(2026,3,1),0,0)],[(date(2026,1,1),0,0)])
         self.assertFalse(results[2][2])
 
+    def test_same_rounded_state_does_not_notify_listeners(self):
+        hass=types.SimpleNamespace(config=types.SimpleNamespace(components={'recorder'}))
+        coordinator=types.SimpleNamespace(data=data(),last_update_success=True,name='PGE test')
+        projection=sensors.MeterProjection(hass,coordinator,('sensor.imp','sensor.exp'),step=0.1)
+        calls=[]
+        projection.async_add_listener(lambda: calls.append('update'))
+        projection.current={'pozostalo':12.34,'deficyt':2.25,'partie':[{'miesiac':'2026-03','kwh':1.23,'wygasa_z_koncem':'2027-03'}]}
+        projection.previous={'pozostalo':10.01,'deficyt':1.95,'partie':[{'miesiac':'2026-03','kwh':1.11,'wygasa_z_koncem':'2027-03'}]}
+        projection._notify()
+        self.assertEqual(len(calls),1)
+
+        projection.current={'pozostalo':12.3,'deficyt':2.2,'partie':[{'miesiac':'2026-03','kwh':1.2,'wygasa_z_koncem':'2027-03'}]}
+        projection.previous={'pozostalo':10.0,'deficyt':2.0,'partie':[{'miesiac':'2026-03','kwh':1.1,'wygasa_z_koncem':'2027-03'}]}
+        projection._notify()
+        self.assertEqual(len(calls),1)
+
     def test_meters_create_three_entities_and_removal_drops_them(self):
         unsubscribed=[]
         hass=types.SimpleNamespace(config_entries=None,registry=Registry(),async_create_task=lambda coro:coro.close(),

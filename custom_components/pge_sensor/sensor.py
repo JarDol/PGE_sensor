@@ -547,6 +547,8 @@ class MeterProjection:
         self._previous_readings: list[tuple[date, float, float]] = []
         self._listeners: list[Callable[[], None]] = []
         self._problems: dict[str, str | None] = {}
+        self._last_notified_current: tuple[tuple[str, Any], ...] | None = None
+        self._last_notified_previous: tuple[tuple[str, Any], ...] | None = None
 
     @callback
     def async_start(self) -> Callable[[], None]:
@@ -566,8 +568,31 @@ class MeterProjection:
         self._listeners.append(update)
         return lambda: self._listeners.remove(update)
 
+    def _state_signature(self, result: dict[str, Any] | None) -> tuple[tuple[str, Any], ...] | None:
+        if result is None:
+            return None
+        normalized = []
+        for key, value in result.items():
+            if key in {"partie", "najblizsze_wygasniecie"}:
+                continue
+            if isinstance(value, (int, float)):
+                normalized.append((key, quantize(float(value), self.step)))
+            else:
+                normalized.append((key, value))
+        parts = tuple(
+            (part.get("miesiac"), quantize(float(part.get("kwh", 0.0)), self.step), part.get("wygasa_z_koncem"))
+            for part in result.get("partie") or []
+        )
+        return tuple(sorted(normalized)) + parts
+
     @callback
     def _notify(self) -> None:
+        current_state = self._state_signature(self.current)
+        previous_state = self._state_signature(self.previous)
+        if current_state == self._last_notified_current and previous_state == self._last_notified_previous:
+            return
+        self._last_notified_current = current_state
+        self._last_notified_previous = previous_state
         for update in list(self._listeners):
             update()
 
