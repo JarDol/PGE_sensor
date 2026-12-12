@@ -547,6 +547,7 @@ class MeterProjection:
         self._previous_readings: list[tuple[date, float, float]] = []
         self._listeners: list[Callable[[], None]] = []
         self._problems: dict[str, str | None] = {}
+        self._last_notified_state: tuple[tuple[tuple[str, Any], ...] | None, tuple[tuple[str, Any], ...] | None] | None = None
 
     @callback
     def async_start(self) -> Callable[[], None]:
@@ -567,7 +568,33 @@ class MeterProjection:
         return lambda: self._listeners.remove(update)
 
     @callback
+    def _rounded_state(self, result: dict[str, Any] | None) -> tuple[tuple[str, Any], ...] | None:
+        if result is None:
+            return None
+
+        def normalize(value: Any) -> Any:
+            if isinstance(value, bool):
+                return value
+            if isinstance(value, (int, float)):
+                return quantize(float(value), self.step)
+            if isinstance(value, list):
+                return [normalize(item) for item in value]
+            if isinstance(value, tuple):
+                return tuple(normalize(item) for item in value)
+            if isinstance(value, dict):
+                return tuple(sorted((key, normalize(item)) for key, item in value.items()))
+            return value
+
+        return tuple(sorted((key, normalize(value)) for key, value in result.items()))
+
+    @callback
     def _notify(self) -> None:
+        current_state = self._rounded_state(self.current)
+        previous_state = self._rounded_state(self.previous)
+        state = (current_state, previous_state)
+        if state == self._last_notified_state:
+            return
+        self._last_notified_state = state
         for update in list(self._listeners):
             update()
 
